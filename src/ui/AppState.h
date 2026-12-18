@@ -22,7 +22,7 @@ enum class Mode : unsigned char { Source, Split, Preview };
 enum class Command : unsigned char {
     New, Open, Save, SaveAs, Exit,
     ModeSource, ModeSplit, ModePreview,
-    Theme, Help,
+    Theme, SetDefaultMarkdown, Help,
 };
 
 struct EditOp {

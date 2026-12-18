@@ -4184,7 +4184,7 @@ const HelpPageData& HelpPageFor(HelpLayer::Page page) {
                        L"复制 Ctrl+C    剪切 Ctrl+X    粘贴 Ctrl+V",
                        L"查找 / 替换 Ctrl+F    下一个 F3    上一个 Shift+F3"}, {}},
             {L"视图", {L"切换模式：标题栏分屏图标（源码 / 即时 / 分栏）",
-                       L"主题循环：视图菜单 → 主题（宣纸 / 薄荷 / 霓虹蓝 / 晨樱 / 薰衣草 / 奶咖 / 曜石）"}, {}},
+                       L"主题：视图菜单 → 主题，或点工具栏主题按钮，全部主题一次列出、点选即可"}, {}},
             {L"其他", {L"正文右键：插入标题 / 表格 / 代码段 / Mermaid / 链接 / 图片",
                        L"表格右键：插入 / 删除行列、清空选中区域",
                        L"拖拽 .md 文件到窗口打开"}, {}},
@@ -5193,5 +5193,4 @@ bool RootWidget::IsCaptionPoint(float x, float y) const {
 }
 
 } // namespace jrim
-
 

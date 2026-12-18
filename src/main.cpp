@@ -2,6 +2,9 @@
 // Jmark — native Markdown editor on the Werfs framework.
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
+#include <winreg.h>
 #undef DrawText
 
 #include <algorithm>
@@ -80,6 +83,118 @@ size_t TableCellOffset(const std::string& text, size_t line, size_t col) {
     return std::min(text.size(), start);
 }
 
+std::wstring ExecutablePath() {
+    std::wstring buffer(1024, L'\0');
+    for (;;) {
+        const DWORD length = GetModuleFileNameW(
+            nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+        if (length == 0) return {};
+        if (length < buffer.size()) {
+            buffer.resize(length);
+            return buffer;
+        }
+        if (buffer.size() >= 32768) return {};
+        buffer.resize(buffer.size() * 2);
+    }
+}
+
+bool WriteHkcuString(const std::wstring& subkey, const wchar_t* valueName,
+                     const std::wstring& value) {
+    HKEY key = nullptr;
+    LONG rc = RegCreateKeyExW(HKEY_CURRENT_USER, subkey.c_str(), 0, nullptr,
+                              REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &key, nullptr);
+    if (rc != ERROR_SUCCESS) return false;
+    rc = RegSetValueExW(key, valueName, 0, REG_SZ,
+                        reinterpret_cast<const BYTE*>(value.c_str()),
+                        static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS;
+}
+
+bool IsJmarkDefaultMarkdown() {
+    wchar_t actual[4096]{};
+    DWORD size = static_cast<DWORD>(std::size(actual));
+    if (FAILED(AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, L".md",
+                                 nullptr, actual, &size))) {
+        return false;
+    }
+    return _wcsicmp(actual, ExecutablePath().c_str()) == 0;
+}
+
+bool TrySetJmarkAsDefaultMarkdown() {
+    IApplicationAssociationRegistration* registration = nullptr;
+    const HRESULT created = CoCreateInstance(
+        CLSID_ApplicationAssociationRegistration, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&registration));
+    if (SUCCEEDED(created) && registration) {
+        // On Windows 11 24H2 this can return E_FAIL while still writing the
+        // UserChoice ProgId + hash. Trust the effective association query below,
+        // not the HRESULT.
+        registration->SetAppAsDefault(L"Jmark", L".md", AT_FILEEXTENSION);
+        registration->Release();
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    return IsJmarkDefaultMarkdown();
+}
+
+// Register Jmark as an .md candidate under HKCU, then hand the actual choice
+// to the Windows "open with" dialog. Windows 10/11 protects the per-extension
+// UserChoice with a hash, so a program cannot silently become the default.
+bool OfferDefaultMarkdownHandler(HWND owner) {
+    const std::wstring exe = ExecutablePath();
+    if (exe.empty()) {
+        MessageBoxW(owner, L"无法取得 Jmark.exe 的路径。", L"Jmark",
+                    MB_OK | MB_ICONERROR);
+        return false;
+    }
+    const std::wstring appName = std::filesystem::path(exe).filename().wstring();
+    const std::wstring progId = L"Jmark.Markdown";
+    const std::wstring command = L"\"" + exe + L"\" \"%1\"";
+    const std::wstring icon = L"\"" + exe + L"\",0";
+    const std::wstring mdClass = L"Software\\Classes\\" + progId;
+    const std::wstring appClass = L"Software\\Classes\\Applications\\" + appName;
+    const std::wstring capabilities = L"Software\\Jmark\\Capabilities";
+    bool ok = true;
+    ok = ok && WriteHkcuString(mdClass, nullptr, L"Jmark Markdown 文档");
+    ok = ok && WriteHkcuString(mdClass + L"\\DefaultIcon", nullptr, icon);
+    ok = ok && WriteHkcuString(mdClass + L"\\shell\\open\\command", nullptr, command);
+    ok = ok && WriteHkcuString(L"Software\\Classes\\.md\\OpenWithProgids",
+                               progId.c_str(), L"");
+    ok = ok && WriteHkcuString(appClass, L"FriendlyAppName", L"Jmark");
+    ok = ok && WriteHkcuString(appClass + L"\\DefaultIcon", nullptr, icon);
+    ok = ok && WriteHkcuString(appClass + L"\\shell\\open\\command", nullptr, command);
+    ok = ok && WriteHkcuString(capabilities, L"ApplicationName", L"Jmark");
+    ok = ok && WriteHkcuString(capabilities, L"ApplicationDescription",
+                               L"原生 Markdown 编辑器");
+    ok = ok && WriteHkcuString(capabilities, L"ApplicationIcon", icon);
+    ok = ok && WriteHkcuString(capabilities + L"\\FileAssociations", L".md", progId);
+    ok = ok && WriteHkcuString(L"Software\\RegisteredApplications", L"Jmark",
+                               capabilities);
+    if (!ok) {
+        MessageBoxW(owner, L"写入 Jmark 文件关联信息失败。", L"Jmark",
+                    MB_OK | MB_ICONERROR);
+        return false;
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    if (TrySetJmarkAsDefaultMarkdown()) return true;
+    // Windows 11 官方要求默认程序由用户在系统设置页确认；直接打开
+    // Jmark 的“默认应用”页（Windows 11 21H2+ 支持 registeredAppUser）。
+    // 旧式 SHOpenWithDialog 在 24H2 上只传 pcszClass 时不会弹出窗口。
+    HINSTANCE launch = ShellExecuteW(owner, L"open",
+        L"ms-settings:defaultapps?registeredAppUser=Jmark",
+        nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(launch) <= 32) {
+        launch = ShellExecuteW(owner, L"open", L"ms-settings:defaultapps",
+                               nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    if (reinterpret_cast<INT_PTR>(launch) <= 32) {
+        MessageBoxW(owner, L"无法打开 Windows 的“默认应用”设置页。", L"Jmark",
+                    MB_OK | MB_ICONERROR);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
@@ -98,6 +213,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     std::function<void(const std::wstring&)> createNewDoc;
     std::function<void()> saveWorkspaceSettings;
     std::function<void()> syncTabs;
+    std::function<void(wui::Point)> showThemeMenu;
 
     const PersistSettings settings = LoadSettings();
     state->theme = settings.theme;
@@ -268,9 +384,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 state->showWelcome = false;
                 if (saveWorkspaceSettings) saveWorkspaceSettings();
                 break;
-            case Command::Theme:
-                state->theme = CycleTheme(state->theme);
-                if (saveWorkspaceSettings) saveWorkspaceSettings();
+            case Command::Theme: {
+                POINT pt{};
+                if (GetCursorPos(&pt) && host->Window() && showThemeMenu) {
+                    ScreenToClient(host->Window(), &pt);
+                    showThemeMenu(wui::Point{
+                        static_cast<float>(pt.x) / host->Scale(),
+                        static_cast<float>(pt.y) / host->Scale()});
+                }
+                break;
+            }
+            case Command::SetDefaultMarkdown:
+                OfferDefaultMarkdownHandler(host->Window());
                 break;
             case Command::Help:
                 host->ShowShortcuts();
@@ -519,6 +644,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         item.kind = wui::PopupMenuItem::Kind::Separator;
         return item;
     };
+    auto makeThemeItems = [&]() {
+        std::vector<wui::PopupMenuItem> themeItems;
+        const Theme themes[] = {Theme::Paper, Theme::EyeCare, Theme::Neon, Theme::Bloom,
+                                Theme::Lilac, Theme::Mocha, Theme::Dark};
+        for (Theme t : themes) {
+            wui::PopupMenuItem item;
+            item.kind = wui::PopupMenuItem::Kind::Toggle;
+            item.text = ThemeName(t);
+            item.checked = state->theme == t;
+            item.command = command([&, t]() {
+                state->theme = t;
+                if (saveWorkspaceSettings) saveWorkspaceSettings();
+                if (host->Window()) InvalidateRect(host->Window(), nullptr, FALSE);
+            });
+            themeItems.push_back(std::move(item));
+        }
+        return themeItems;
+    };
 
     std::function<void()> openFind;
     auto showMenu = [&](int id, wui::Point anchor) {
@@ -530,6 +673,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                          separator(),
                          menuItem(L"保存", L"Ctrl+S", Command::Save),
                          menuItem(L"另存为…", L"Ctrl+Shift+S", Command::SaveAs),
+                         separator(),
+                         menuItem(L"设为 .md 默认打开程序…", nullptr,
+                                  Command::SetDefaultMarkdown),
                          separator(),
                          menuItem(L"退出", nullptr, Command::Exit)};
                 break;
@@ -547,13 +693,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
                 break;
             }
             case 2: { // 视图
-                const std::wstring themeLabel = std::wstring(L"主题: ") +
-                    ThemeName(state->theme) + L"  (点击切换)";
                 items = {menuItem(L"源码模式", nullptr, Command::ModeSource),
                          menuItem(L"分屏模式", nullptr, Command::ModeSplit),
                          menuItem(L"即时模式", nullptr, Command::ModePreview),
-                         separator(),
-                         menuItem(themeLabel.c_str(), nullptr, Command::Theme)};
+                         separator()};
+                wui::PopupMenuItem themeHeader;
+                themeHeader.kind = wui::PopupMenuItem::Kind::Header;
+                themeHeader.text = L"主题";
+                items.push_back(std::move(themeHeader));
+                for (auto& themeItem : makeThemeItems()) {
+                    items.push_back(std::move(themeItem));
+                }
                 break;
             }
             case 3: { // 帮助
@@ -569,6 +719,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             default: return;
         }
         host->ShowMenu(std::move(items), anchor);
+    };
+    showThemeMenu = [&](wui::Point anchor) {
+        host->ShowMenu(makeThemeItems(), anchor);
     };
     title->OnMenu = showMenu;
     tools->OnMenu = showMenu;
@@ -1269,4 +1422,3 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     };
     return host->Run(instance, root, options);
 }
-

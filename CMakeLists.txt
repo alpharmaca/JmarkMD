@@ -90,7 +90,7 @@ target_include_directories(Jmark PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/host"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/md"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(Jmark PRIVATE wui_framework)
+target_link_libraries(Jmark PRIVATE wui_framework advapi32 shlwapi)
 
 # Headless unit tests: the document kernel, the widgets that own user input, and a
 # preview paint into Werfs' RecordingPaintContext. No window, no DWrite, no message
